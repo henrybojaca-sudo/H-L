@@ -1,174 +1,112 @@
-#!/usr/bin/env python3
-"""
-edit_headshot.py
-----------------
-Convierte un retrato con fondo a un retrato con FONDO BLANCO y más "definición".
-
-Incluye 2 métodos para separar el sujeto del fondo:
-  1) rembg (si lo tienes instalado)  -> mejor calidad en la mayoría de casos
-  2) OpenCV GrabCut (fallback)        -> sin modelos externos
-
-Uso:
-  python edit_headshot.py -i input.jpg -o output.png
-  python edit_headshot.py -i input.jpg -o output.png --method grabcut --upscale 2
-
-Dependencias:
-  - Pillow
-  - numpy
-  - opencv-python
-  - (opcional) rembg
-"""
-
-import argparse
-from pathlib import Path
-
-import numpy as np
-from PIL import Image, ImageEnhance, ImageFilter
-
-# OpenCV es opcional pero recomendado; GrabCut depende de cv2
+from Cds_Mundo import data
+import random
 try:
-    import cv2  # type: ignore
-except Exception as e:
-    cv2 = None
-
-
-def _remove_bg_rembg(pil_img: Image.Image) -> Image.Image:
-    """Devuelve imagen RGBA con alpha."""
-    try:
-        from rembg import remove  # type: ignore
-    except Exception as e:
-        raise RuntimeError("No se pudo importar rembg. Instala con: pip install rembg") from e
-    rgba = remove(pil_img.convert("RGBA"))
-    if isinstance(rgba, Image.Image):
-        return rgba
-    return Image.open(rgba)
-
-
-def _remove_bg_grabcut(pil_img: Image.Image, rect_margin: float = 0.08, iters: int = 5) -> Image.Image:
-    """GrabCut con un rectángulo inicial. Devuelve RGBA con alpha."""
-    if cv2 is None:
-        raise RuntimeError("OpenCV (cv2) no está disponible. Instala: pip install opencv-python")
-
-    # PIL -> OpenCV BGR
-    img = np.array(pil_img.convert("RGB"))
-    bgr = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
-
-    h, w = bgr.shape[:2]
-    mx = int(w * rect_margin)
-    my = int(h * rect_margin)
-
-    # Rectángulo: (x, y, width, height)
-    rect = (mx, my, w - 2 * mx, h - 2 * my)
-
-    mask = np.zeros((h, w), np.uint8)
-    bgdModel = np.zeros((1, 65), np.float64)
-    fgdModel = np.zeros((1, 65), np.float64)
-
-    cv2.grabCut(bgr, mask, rect, bgdModel, fgdModel, iters, mode=cv2.GC_INIT_WITH_RECT)
-
-    # 0,2 = fondo; 1,3 = primer plano
-    fg_mask = np.where((mask == cv2.GC_FGD) | (mask == cv2.GC_PR_FGD), 255, 0).astype(np.uint8)
-
-    # Suavizado de bordes
-    kernel = np.ones((3, 3), np.uint8)
-    fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_OPEN, kernel, iterations=1)
-    fg_mask = cv2.GaussianBlur(fg_mask, (0, 0), sigmaX=1.2, sigmaY=1.2)
-
-    rgba = np.dstack([img, fg_mask])
-    return Image.fromarray(rgba, mode="RGBA")
-
-
-def composite_on_white(rgba: Image.Image, white: int = 255) -> Image.Image:
-    """Composición sobre fondo blanco. Devuelve RGB."""
-    rgba = rgba.convert("RGBA")
-    bg = Image.new("RGBA", rgba.size, (white, white, white, 255))
-    out = Image.alpha_composite(bg, rgba).convert("RGB")
-    return out
-
-
-def enhance_definition(pil_img: Image.Image, sharpness: float = 1.35, contrast: float = 1.08, color: float = 1.02) -> Image.Image:
-    """
-    Ajustes suaves: nitidez + unsharp mask + contraste.
-    Valores moderados para evitar look "sobreprocesado".
-    """
-    img = pil_img
-
-    img = ImageEnhance.Sharpness(img).enhance(sharpness)
-    img = img.filter(ImageFilter.UnsharpMask(radius=2, percent=160, threshold=3))
-    img = ImageEnhance.Contrast(img).enhance(contrast)
-    img = ImageEnhance.Color(img).enhance(color)
-
-    return img
-
-
-def upscale(pil_img: Image.Image, factor: float) -> Image.Image:
-    if factor <= 1:
-        return pil_img
-    w, h = pil_img.size
-    nw, nh = int(w * factor), int(h * factor)
-    return pil_img.resize((nw, nh), resample=Image.Resampling.LANCZOS)
-
-
-def parse_args():
-    p = argparse.ArgumentParser(description="Poner fondo blanco y mejorar definición en un retrato.")
-    p.add_argument("-i", "--input", required=True, help="Ruta de la imagen de entrada (jpg/png).")
-    p.add_argument("-o", "--output", required=True, help="Ruta de salida (recomendado .png o .jpg).")
-    p.add_argument("--method", choices=["auto", "rembg", "grabcut", "none"], default="auto",
-                   help="Método para separar fondo. auto intenta rembg y si falla usa grabcut.")
-    p.add_argument("--rect-margin", type=float, default=0.08,
-                   help="Margen del rectángulo inicial (grabcut). Ej: 0.08 = 8%%.")
-    p.add_argument("--iters", type=int, default=5, help="Iteraciones GrabCut (más = más lento).")
-    p.add_argument("--upscale", type=float, default=1.0, help="Factor de escalado (ej: 2 para 2x).")
-    p.add_argument("--sharpness", type=float, default=1.35, help="Nitidez (1 = sin cambio).")
-    p.add_argument("--contrast", type=float, default=1.08, help="Contraste (1 = sin cambio).")
-    p.add_argument("--color", type=float, default=1.02, help="Color/saturación (1 = sin cambio).")
-    return p.parse_args()
-
-
-def main():
-    args = parse_args()
-    inp = Path(args.input)
-    outp = Path(args.output)
-
-    pil = Image.open(inp).convert("RGB")
-
-    # 1) Quitar fondo (opcional)
-    rgba = None
-    method = args.method
-
-    if method == "none":
-        # Asumimos que ya es fondo blanco; solo mejoramos definición
-        rgb = pil
+    from art import logo, vs
+except Exception:
+    logo = "=== CDS GAME ==="
+    vs = "VS"
+W = 64
+# ---------- Colores ANSI ----------
+GREEN = "\033[92m"
+RED = "\033[91m"
+YELLOW = "\033[93m"
+RESET = "\033[0m"
+def bar(ch="=", n=W):
+    return ch * n
+def title(text):
+    print(bar())
+    print(text.center(W))
+    print(bar())
+def panel(header, lines):
+    print("\n" + "+" + "-"*(W-2) + "+")
+    print("|" + header.center(W-2) + "|")
+    print("+" + "-"*(W-2) + "+")
+    for line in lines:
+        print("| " + line.ljust(W-4) + " |")
+    print("+" + "-"*(W-2) + "+\n")
+def wait():
+    input("Presiona ENTER para continuar...")
+def get_random_account(exclude=None):
+    if exclude is None:
+        return random.choice(data)
+    options = [x for x in data if x != exclude]
+    if not options:
+        raise ValueError("Se necesitan al menos 2 países diferentes en 'data'.")
+    return random.choice(options)
+def format_data(account):
+    return str(account.get("pais", "SIN_NOMBRE"))
+def get_guess():
+    while True:
+        guess = input("¿Qué país tiene MAYOR riesgo? (A/B): ").strip().lower()
+        if guess in ("a", "b"):
+            return guess
+        print("Entrada inválida. Escribe solo A o B.\n")
+def check_answer(guess, a_cds, b_cds):
+    # empate => B
+    return (guess == "a" and a_cds > b_cds) or (guess == "b" and b_cds >= a_cds)
+def pick_winner(a_name, a_cds, b_name, b_cds):
+    if a_cds > b_cds:
+        return ("A", a_name, a_cds)
     else:
-        if method in ("auto", "rembg"):
-            try:
-                rgba = _remove_bg_rembg(pil)
-            except Exception:
-                rgba = None
-                if method == "rembg":
-                    raise
-        if rgba is None:
-            # fallback grabcut
-            rgba = _remove_bg_grabcut(pil, rect_margin=args.rect_margin, iters=args.iters)
-
-        # 2) Componer sobre blanco
-        rgb = composite_on_white(rgba)
-
-    # 3) Mejorar "definición"
-    rgb = enhance_definition(
-        rgb,
-        sharpness=args.sharpness,
-        contrast=args.contrast,
-        color=args.color
-    )
-
-    # 4) Upscale opcional
-    rgb = upscale(rgb, args.upscale)
-
-    outp.parent.mkdir(parents=True, exist_ok=True)
-    rgb.save(outp, quality=95)
-    print(f"OK -> {outp.resolve()}")
-
-
+        return ("B", b_name, b_cds)
+def play_one_game():
+    if not isinstance(data, list) or len(data) < 2:
+        raise ValueError("`data` debe ser una lista con al menos 2 países.")
+    score = 0
+    account_a = get_random_account()
+    account_b = get_random_account(exclude=account_a)
+    while True:
+        a_name = format_data(account_a)
+        b_name = format_data(account_b)
+        a_cds = float(account_a["cds"])
+        b_cds = float(account_b["cds"])
+        title("CDS GAME")
+        print(logo)
+        print(bar("-"))
+        print(("SCORE: " + str(score)).center(W))
+        print(bar("-"))
+        print("A: " + a_name)
+        print(vs)
+        print("B: " + b_name)
+        print(bar("-"))
+        guess = get_guess()
+        is_correct = check_answer(guess, a_cds, b_cds)
+        if is_correct:
+            score += 1
+            panel(GREEN + "✅ CORRECTO" + RESET, [
+                f"Nuevo SCORE: {score}",
+                "Sigue jugando..."
+            ])
+            wait()
+            account_a = account_b
+            account_b = get_random_account(exclude=account_a)
+        else:
+            correct_letter, correct_name, correct_cds = pick_winner(a_name, a_cds, b_name, b_cds)
+            chosen = "A" if guess == "a" else "B"
+            panel(RED + "❌ PERDISTE" + RESET, [
+                f"Tu elección: {chosen} | Respuesta correcta: {correct_letter}",
+                f"Ganador real: {correct_name} (CDS: {correct_cds})",
+                f"{a_name} (A) CDS: {a_cds}",
+                f"{b_name} (B) CDS: {b_cds}",
+                f"SCORE FINAL: {score}",
+                "",
+                "Esta partida terminó.",
+                "Para continuar debes empezar un nuevo juego."
+            ])
+            wait()
+            return   # termina la partida actual
+def ask_replay():
+    while True:
+        again = input("Presiona ENTER para empezar un nuevo juego o escribe 'n' para salir: ").strip().lower()
+        if again == "" or again == "n":
+            return again == ""
+        print("Entrada inválida. Presiona ENTER o escribe 'n'.")
+def main():
+    while True:
+        play_one_game()
+        if not ask_replay():
+            title("SALIENDO")
+            print("Gracias por jugar.")
+            break
 if __name__ == "__main__":
     main()
