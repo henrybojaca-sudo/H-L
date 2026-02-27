@@ -50,7 +50,7 @@ footer     {visibility: hidden;}
     border: 1px solid #2e3250;
 }
 .card-label { font-size: 0.75rem; font-weight: 700; letter-spacing: 3px; color: #666; margin-bottom: 8px; }
-.card-flag  { font-size: 3rem; line-height: 1; margin-bottom: 6px; }
+.card-flag  { line-height: 1; margin-bottom: 6px; min-height: 60px; display:flex; align-items:center; justify-content:center; }
 .card-name  { font-size: 1.25rem; font-weight: 800; color: #fff; }
 .card-region { font-size: 0.75rem; color: #666; margin-top: 3px; }
 .card-cds {
@@ -105,11 +105,18 @@ def get_random_country(exclude=None):
 
 def card_html(label, country, reveal=False):
     cds_html = f'<div class="card-cds">CDS: {country["cds"]} bps</div>' if reveal else ""
-    flag = country.get("bandera", "🏳️")
+    iso = country.get("iso", "")
+    flag_html = (
+        f'<img src="https://flagcdn.com/80x60/{iso}.png" '
+        f'     srcset="https://flagcdn.com/160x120/{iso}.png 2x" '
+        f'     width="80" height="60" alt="{country["pais"]}" '
+        f'     style="border-radius:6px; object-fit:cover;">'
+        if iso else ""
+    )
     return f"""
     <div class="card">
         <div class="card-label">{label}</div>
-        <div class="card-flag">{flag}</div>
+        <div class="card-flag">{flag_html}</div>
         <div class="card-name">{country['pais']}</div>
         <div class="card-region">{country.get('region','')}</div>
         {cds_html}
